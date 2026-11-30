@@ -170,9 +170,12 @@
           <h2 class="section-title" id="homework-heading">Домашние задания</h2>
           <p class="section-subtitle" id="hw-group-subtitle">Нажмите на предмет, чтобы добавить заметку</p>
         </div>
-        <div class="segmented" id="hw-filter" role="group" aria-label="Фильтр заданий">
-          <button class="segmented__btn is-active" type="button" data-hw-filter="all">Все</button>
-          <button class="segmented__btn" type="button" data-hw-filter="active">С задачами</button>
+        <div class="hw-header-actions" style="display:flex;align-items:center;gap:8px;">
+          <button class="btn btn--outline btn--sm" type="button" id="hw-sync-btn" title="Обновить заметки из Telegram">↻ Обновить</button>
+          <div class="segmented" id="hw-filter" role="group" aria-label="Фильтр заданий">
+            <button class="segmented__btn is-active" type="button" data-hw-filter="all">Все</button>
+            <button class="segmented__btn" type="button" data-hw-filter="active">С задачами</button>
+          </div>
         </div>
       </div>
 

@@ -1,5 +1,5 @@
 /* Service Worker: офлайн-доступ и кэширование */
-var CACHE = 'pgtu-schedule-mono-v7';
+var CACHE = 'pgtu-schedule-mono-v8';
 
 var ASSETS = [
   './',

@@ -66,6 +66,7 @@
     reminderSnooze: document.getElementById('reminder-snooze'),
     hwTabBadge: document.getElementById('hw-tab-badge'),
     hwGroupSubtitle: document.getElementById('hw-group-subtitle'),
+    hwSyncBtn: document.getElementById('hw-sync-btn'),
     hwFilter: document.getElementById('hw-filter'),
     hwEmptyGroup: document.getElementById('hw-empty-group'),
     hwChooseGroup: document.getElementById('hw-choose-group'),
@@ -1550,11 +1551,19 @@
 
   function fetchCloudNotes() {
     if (!tgState.apiUrl || !tgState.session || !tgState.session.token) return;
+    if (els.hwSyncBtn) els.hwSyncBtn.textContent = '↻ …';
     fetch(tgState.apiUrl + '/api/notes', {
       headers: { 'Authorization': 'Bearer ' + tgState.session.token },
     }).then(function (res) {
+      if (res.status === 401) {
+        tgState.session = null;
+        try { window.localStorage.removeItem(TG_SESSION_STORAGE_KEY); } catch (e) {}
+        syncTelegramUI();
+        return null;
+      }
       return res.ok ? res.json() : null;
     }).then(function (data) {
+      if (els.hwSyncBtn) els.hwSyncBtn.textContent = '↻ Обновить';
       if (!data || !data.notes) return;
       hwState.notes = data.notes;
       try {
@@ -1563,10 +1572,13 @@
       if (data.group && data.group !== state.group) {
         applyGroup(data.group);
         saveSelection();
+        renderSchedule();
       }
       renderHomework();
       renderHwModalNotes();
-    }).catch(function () {});
+    }).catch(function () {
+      if (els.hwSyncBtn) els.hwSyncBtn.textContent = '↻ Обновить';
+    });
   }
 
   function pushNotesToCloud() {
@@ -1609,7 +1621,10 @@
       if (!data.botUrl || !data.code) throw new Error('Invalid response');
       window.open(data.botUrl, '_blank', 'noopener');
       if (els.tgStatusBox) {
-        els.tgStatusBox.innerHTML = 'Откройте открывшуюся ссылку в Telegram и нажмите <b>Start</b>. Ожидаем подтверждения…';
+        els.tgStatusBox.innerHTML =
+          'Нажмите кнопку ниже, чтобы открыть бота и нажать <b>Start</b>:<br><br>' +
+          '<a class="btn btn--solid btn--sm" href="' + escapeHtml(data.botUrl) + '" target="_blank" rel="noopener">Открыть @timemanager_agent</a><br><br>' +
+          '<span style="font-size:12px;color:var(--text-muted);">Ожидаем подтверждения…</span>';
       }
 
       if (tgState.pollTimer) clearInterval(tgState.pollTimer);
@@ -1734,8 +1749,23 @@
       state.view = tab.dataset.view;
       writeHash();
       syncControls();
+      if (state.view === 'homework') {
+        fetchCloudNotes();
+      }
     });
   });
+
+  if (els.hwSyncBtn) {
+    els.hwSyncBtn.addEventListener('click', fetchCloudNotes);
+  }
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') {
+      fetchCloudNotes();
+    }
+  });
+
+  window.addEventListener('focus', fetchCloudNotes);
 
   // Mobile day filter clicks
   if (els.mobileDayFilter) {

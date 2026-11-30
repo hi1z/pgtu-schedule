@@ -77,6 +77,19 @@ function saveDb() {
   }
 }
 
+function makeUserToken(telegramId) {
+  const id = String(telegramId);
+  const sig = crypto.createHmac('sha256', BOT_TOKEN || 'pgtu-secret').update(id).digest('hex').slice(0, 32);
+  return `${id}.${sig}`;
+}
+
+function verifyUserToken(token) {
+  if (!token || typeof token !== 'string' || !token.includes('.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+  return token === makeUserToken(parts[0]) ? parts[0] : null;
+}
+
 function getOrCreateUser(from) {
   const id = String(from.id);
   if (!db.users[id]) {
@@ -87,20 +100,37 @@ function getOrCreateUser(from) {
       group: 'ii-26',
       reminders: true,
       notes: {},
-      token: crypto.randomBytes(24).toString('hex'),
+      token: makeUserToken(id),
     };
     saveDb();
   } else {
     db.users[id].username = from.username || db.users[id].username;
     db.users[id].firstName = from.first_name || db.users[id].firstName;
+    db.users[id].token = makeUserToken(id);
   }
   return db.users[id];
 }
 
 function findUserByToken(token) {
+  const id = verifyUserToken(token);
+  if (id) {
+    if (!db.users[id]) {
+      db.users[id] = {
+        telegramId: id,
+        username: '',
+        firstName: 'Студент',
+        group: 'ii-26',
+        reminders: true,
+        notes: {},
+        token,
+      };
+      saveDb();
+    }
+    return db.users[id];
+  }
   if (!token) return null;
-  for (const id of Object.keys(db.users)) {
-    if (db.users[id].token === token) return db.users[id];
+  for (const uid of Object.keys(db.users)) {
+    if (db.users[uid].token === token) return db.users[uid];
   }
   return null;
 }
@@ -229,31 +259,78 @@ function mainKeyboard() {
   };
 }
 
-function sendHomeworkOverview(chatId, user) {
+function buildHomeworkOverviewPayload(user) {
   const subjects = getSubjectsForGroup(user.group);
   const lines = ['📝 <b>Домашние задания и заметки</b>\n'];
+  const buttons = [];
   let hasAny = false;
 
-  for (const subj of subjects) {
-    const notes = (user.notes[subj] || []).filter((n) => !n.done);
-    if (!notes.length) continue;
-    hasAny = true;
-    lines.push(`<b>• ${subj}</b>`);
-    for (const n of notes) {
-      lines.push(`  ▫️ ${n.text}`);
+  subjects.forEach((subj, idx) => {
+    const allNotes = user.notes[subj] || [];
+    const activeNotes = allNotes.filter((n) => !n.done);
+    if (allNotes.length > 0) {
+      hasAny = true;
+      lines.push(`<b>• ${subj}</b> (${activeNotes.length} акт.)`);
+      for (const n of activeNotes) {
+        lines.push(`  ▫️ ${n.text}`);
+      }
+      lines.push('');
+      buttons.push([{ text: `✏️ ${subj} (${allNotes.length})`, callback_data: `hw_subj:${idx}` }]);
     }
-    lines.push('');
-  }
+  });
 
   if (!hasAny) {
-    lines.push('Активных заметок пока нет! Нажми «➕ Заметка», чтобы добавить задание по любому предмету.');
+    lines.push('Активных заметок пока нет! Нажми «➕ Заметка», чтобы добавить задание.');
+  } else {
+    lines.push('<i>Нажми на предмет ниже, чтобы отметить выполненным или удалить заметку:</i>');
   }
 
+  return {
+    text: lines.join('\n'),
+    reply_markup: buttons.length ? { inline_keyboard: buttons } : mainKeyboard(),
+  };
+}
+
+function buildSubjectNotesPayload(user, subjIdx) {
+  const subjects = getSubjectsForGroup(user.group);
+  const subj = subjects[subjIdx];
+  if (!subj) return null;
+  const notes = user.notes[subj] || [];
+  const lines = [`📚 <b>${subj}</b>\n`];
+  const buttons = [];
+
+  if (!notes.length) {
+    lines.push('Заметок по этому предмету нет.');
+  } else {
+    notes.forEach((n, i) => {
+      const icon = n.done ? '✅' : '▫️';
+      const label = n.text.length > 26 ? n.text.slice(0, 26) + '…' : n.text;
+      lines.push(`${icon} ${n.text}`);
+      buttons.push([
+        { text: `${n.done ? '↩️ Вернуть' : '✅ Сделано'}: ${label}`, callback_data: `hw_done:${subjIdx}:${i}` },
+        { text: '🗑 Удалить', callback_data: `hw_del:${subjIdx}:${i}` },
+      ]);
+    });
+  }
+
+  buttons.push([
+    { text: '➕ Добавить', callback_data: `add:${subjIdx}` },
+    { text: '← Назад', callback_data: 'hw_back' },
+  ]);
+
+  return {
+    text: lines.join('\n'),
+    reply_markup: { inline_keyboard: buttons },
+  };
+}
+
+function sendHomeworkOverview(chatId, user) {
+  const payload = buildHomeworkOverviewPayload(user);
   return tgCall('sendMessage', {
     chat_id: chatId,
-    text: lines.join('\n'),
+    text: payload.text,
     parse_mode: 'HTML',
-    reply_markup: mainKeyboard(),
+    reply_markup: payload.reply_markup,
   });
 }
 
@@ -405,7 +482,11 @@ async function handleCallback(cb) {
   if (!cb || !cb.from || !cb.data) return;
   const user = getOrCreateUser(cb.from);
   const chatId = cb.message.chat.id;
-  const [action, val] = cb.data.split(':');
+  const messageId = cb.message.message_id;
+  const parts = cb.data.split(':');
+  const action = parts[0];
+  const val = parts[1];
+  const val2 = parts[2];
 
   if (action === 'grp') {
     const grp = DATA.groups.find((g) => g.id === val);
@@ -418,6 +499,64 @@ async function handleCallback(cb) {
         text: `✅ Выбрана группа: <b>${grp.name}</b>`,
         parse_mode: 'HTML',
         reply_markup: mainKeyboard(),
+      });
+    }
+    return;
+  }
+
+  if (action === 'hw_back') {
+    const payload = buildHomeworkOverviewPayload(user);
+    await tgCall('answerCallbackQuery', { callback_query_id: cb.id });
+    await tgCall('editMessageText', {
+      chat_id: chatId,
+      message_id: messageId,
+      text: payload.text,
+      parse_mode: 'HTML',
+      reply_markup: payload.reply_markup && payload.reply_markup.inline_keyboard ? payload.reply_markup : undefined,
+    });
+    return;
+  }
+
+  if (action === 'hw_subj') {
+    const payload = buildSubjectNotesPayload(user, Number(val));
+    await tgCall('answerCallbackQuery', { callback_query_id: cb.id });
+    if (payload) {
+      await tgCall('editMessageText', {
+        chat_id: chatId,
+        message_id: messageId,
+        text: payload.text,
+        parse_mode: 'HTML',
+        reply_markup: payload.reply_markup,
+      });
+    }
+    return;
+  }
+
+  if (action === 'hw_done' || action === 'hw_del') {
+    const subjIdx = Number(val);
+    const noteIdx = Number(val2);
+    const subjects = getSubjectsForGroup(user.group);
+    const subj = subjects[subjIdx];
+    if (subj && Array.isArray(user.notes[subj]) && user.notes[subj][noteIdx]) {
+      if (action === 'hw_done') {
+        user.notes[subj][noteIdx].done = !user.notes[subj][noteIdx].done;
+        await tgCall('answerCallbackQuery', { callback_query_id: cb.id, text: user.notes[subj][noteIdx].done ? 'Выполнено ✅' : 'Возвращено ↩️' });
+      } else {
+        user.notes[subj].splice(noteIdx, 1);
+        await tgCall('answerCallbackQuery', { callback_query_id: cb.id, text: 'Удалено 🗑' });
+      }
+      saveDb();
+    } else {
+      await tgCall('answerCallbackQuery', { callback_query_id: cb.id });
+    }
+    const payload = buildSubjectNotesPayload(user, subjIdx);
+    if (payload) {
+      await tgCall('editMessageText', {
+        chat_id: chatId,
+        message_id: messageId,
+        text: payload.text,
+        parse_mode: 'HTML',
+        reply_markup: payload.reply_markup,
       });
     }
     return;
