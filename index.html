@@ -71,6 +71,14 @@
           <span>Занятия</span>
         </button>
 
+        <button class="tab" type="button" data-view="session">
+          <svg class="tab__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M22 10v6M2 10l10-5 10 5-10 5z" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M6 12v5c3 3 9 3 12 0v-5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span>Сессия</span>
+        </button>
+
         <button class="tab" type="button" data-view="homework">
           <svg class="tab__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M9 11l3 3L22 4" stroke-linecap="round" stroke-linejoin="round"/>
@@ -163,7 +171,39 @@
       </section>
     </section>
 
-    <!-- VIEW 2: Домашние задания -->
+    <!-- VIEW 2: Сессия (Календарь) -->
+    <section class="view" id="view-session" aria-labelledby="session-heading" hidden>
+      <div class="section-header hw-section-header">
+        <div>
+          <h2 class="section-title" id="session-heading">Экзаменационная сессия</h2>
+          <p class="section-subtitle" id="session-group-subtitle">Декабрь 2026 — Январь 2027</p>
+        </div>
+        <div class="session-legend">
+          <span class="session-legend-item"><span class="session-dot session-dot--exam"></span> Экзамен</span>
+          <span class="session-legend-item"><span class="session-dot session-dot--diff"></span> Дифзачёт</span>
+          <span class="session-legend-item"><span class="session-dot session-dot--credit"></span> Зачёт</span>
+          <span class="session-legend-item"><span class="session-dot session-dot--cw"></span> Курсовая</span>
+        </div>
+      </div>
+
+      <div class="schedule-empty" id="session-empty-group" hidden>
+        <div class="empty-box">
+          <h3 class="empty-title">Группа не выбрана</h3>
+          <p class="empty-text">Выберите группу, чтобы увидеть календарь экзаменов и зачётов.</p>
+          <button class="btn btn--solid" type="button" id="session-choose-group">Выбрать группу</button>
+        </div>
+      </div>
+
+      <div class="session-layout" id="session-layout">
+        <div class="session-calendars" id="session-calendar"></div>
+        <div class="session-list-wrap">
+          <h3 class="session-list-title" id="session-list-title">Расписание сессии</h3>
+          <div class="session-list" id="session-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: Домашние задания -->
     <section class="view" id="view-homework" aria-labelledby="homework-heading" hidden>
       <div class="section-header hw-section-header">
         <div>

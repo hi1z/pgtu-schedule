@@ -85,6 +85,12 @@
     tgSaveApi: document.getElementById('tg-save-api'),
     tgLoginAction: document.getElementById('tg-login-action'),
     tgLogoutAction: document.getElementById('tg-logout-action'),
+    sessionGroupSubtitle: document.getElementById('session-group-subtitle'),
+    sessionEmptyGroup: document.getElementById('session-empty-group'),
+    sessionChooseGroup: document.getElementById('session-choose-group'),
+    sessionLayout: document.getElementById('session-layout'),
+    sessionCalendar: document.getElementById('session-calendar'),
+    sessionList: document.getElementById('session-list'),
   };
 
   // ── Утилиты ──────────────────────────────────────────────────────
@@ -231,7 +237,7 @@
       state.weekAuto = false;
     }
 
-    if (view === 'schedule' || view === 'homework' || view === 'roulette') {
+    if (view === 'schedule' || view === 'session' || view === 'homework' || view === 'roulette') {
       state.view = view;
     } else if (view === 'bells') {
       state.view = 'schedule';
@@ -556,6 +562,7 @@
     syncControls();
     renderSchedule();
     renderBells();
+    renderSession();
     renderHomework();
     syncReminderButton();
     updateReminderStatus();
@@ -1160,6 +1167,28 @@
 
     els.reminderBar.hidden = false;
 
+    var tomorrowStr = gmt3DateStr(1);
+    var tomorrowSession = getSessionEventsForGroup(state.group).filter(function (e) {
+      return e.date === tomorrowStr;
+    });
+    var curHour = Math.floor(getCurrentGmt3Minutes() / 60);
+
+    if (tomorrowSession.length && curHour >= 10 && (info.status === 'weekend' || info.status === 'no-lessons-today' || info.status === 'finished')) {
+      var ev = tomorrowSession[0];
+      var evBell = getBellForPair(ev.pair);
+      els.reminderBar.className = 'reminder-bar reminder-bar--upcoming';
+      els.reminderBar.innerHTML =
+        '<span class="reminder-bar__icon">🎓</span>' +
+        '<div class="reminder-bar__content">' +
+          '<span class="reminder-bar__label">ЗАВТРА СЕССИЯ:</span> ' +
+          '<b>' + escapeHtml(ev.kindLabel) + ' · ' + escapeHtml(ev.subject) + '</b> ' +
+          (ev.room ? '<span class="reminder-bar__room">ауд. ' + escapeHtml(ev.room) + '</span>' : '') +
+          '<span class="reminder-bar__note">в ' + escapeHtml(evBell ? evBell.start : (toRoman(ev.pair) + ' пара')) +
+          (tomorrowSession.length > 1 ? ' (и ещё ' + (tomorrowSession.length - 1) + ')' : '') + '</span>' +
+        '</div>';
+      return;
+    }
+
     if (info.status === 'weekend') {
       els.reminderBar.className = 'reminder-bar reminder-bar--calm';
       els.reminderBar.innerHTML =
@@ -1280,6 +1309,152 @@
         });
       }
     }
+  }
+
+  // ── Сессия (Календарь экзаменов и зачётов) ───────────────────────
+
+  var selectedSessionDate = null;
+
+  function gmt3DateStr(offsetDays) {
+    var now = new Date(Date.now() + 3 * 3600000 + (offsetDays || 0) * 86400000);
+    return now.getUTCFullYear() + '-' + pad2(now.getUTCMonth() + 1) + '-' + pad2(now.getUTCDate());
+  }
+
+  function formatRussianDate(dateStr) {
+    var d = parseLocalDate(dateStr);
+    var months = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+    var weekdays = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
+    return d.getDate() + ' ' + months[d.getMonth()] + ' (' + weekdays[d.getDay()] + ')';
+  }
+
+  function getSessionEventsForGroup(groupId) {
+    if (!DATA || !DATA.session || !groupId) return [];
+    return DATA.session
+      .filter(function (ev) { return ev.group === groupId; })
+      .slice()
+      .sort(function (a, b) {
+        if (a.date !== b.date) return a.date.localeCompare(b.date);
+        return a.pair - b.pair;
+      });
+  }
+
+  function renderSessionMonth(year, monthIndex, title, eventsByDate, todayStr) {
+    var firstDay = new Date(year, monthIndex, 1);
+    var daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+    var startOffset = (firstDay.getDay() + 6) % 7; // Monday = 0
+
+    var weekdaysHtml = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'].map(function (w) {
+      return '<div class="cal-weekday">' + w + '</div>';
+    }).join('');
+
+    var cellsHtml = '';
+    for (var b = 0; b < startOffset; b++) {
+      cellsHtml += '<div class="cal-day cal-day--blank"></div>';
+    }
+
+    for (var day = 1; day <= daysInMonth; day++) {
+      var dateStr = year + '-' + pad2(monthIndex + 1) + '-' + pad2(day);
+      var dayEvents = eventsByDate[dateStr] || [];
+      var dow = new Date(year, monthIndex, day).getDay();
+      var isWeekend = (dow === 0 || dow === 6);
+      var isToday = (dateStr === todayStr);
+      var isSelected = (dateStr === selectedSessionDate);
+      var hasExam = dayEvents.some(function (e) { return e.kind === 'exam'; });
+
+      var tag = '';
+      if (dayEvents.length) {
+        var first = dayEvents[0];
+        tag = first.kind === 'exam' ? 'ЭКЗ' :
+              first.kind === 'diff_credit' ? 'ДИФ' :
+              first.kind === 'credit' ? 'ЗАЧ' : 'КР';
+        if (dayEvents.length > 1) tag += ' +' + (dayEvents.length - 1);
+      }
+
+      var cls = 'cal-day' +
+        (isWeekend ? ' is-weekend' : '') +
+        (isToday ? ' is-today' : '') +
+        (dayEvents.length ? ' has-event' : '') +
+        (hasExam ? ' has-exam' : '') +
+        (isSelected ? ' is-selected' : '');
+
+      cellsHtml += '<button type="button" class="' + cls + '"' +
+        (dayEvents.length ? ' data-session-date="' + dateStr + '"' : ' disabled') + '>' +
+        '<span>' + day + '</span>' +
+        (tag ? '<span class="cal-day__tag">' + tag + '</span>' : '') +
+      '</button>';
+    }
+
+    return '<div class="cal-month">' +
+      '<div class="cal-month__title">' + escapeHtml(title) + '</div>' +
+      '<div class="cal-weekdays">' + weekdaysHtml + '</div>' +
+      '<div class="cal-grid">' + cellsHtml + '</div>' +
+    '</div>';
+  }
+
+  function renderSession() {
+    if (!els.sessionCalendar || !els.sessionList) return;
+
+    var hasGroup = !!state.group;
+    if (els.sessionEmptyGroup) els.sessionEmptyGroup.hidden = hasGroup;
+    if (els.sessionLayout) els.sessionLayout.hidden = !hasGroup;
+    if (!hasGroup) return;
+
+    var group = groupById(state.group);
+    var events = getSessionEventsForGroup(state.group);
+
+    if (els.sessionGroupSubtitle) {
+      els.sessionGroupSubtitle.textContent = (group ? group.name : state.group) + ' · Декабрь 2026 — Январь 2027 (' + events.length + ' соб.)';
+    }
+
+    var eventsByDate = {};
+    events.forEach(function (ev) {
+      if (!eventsByDate[ev.date]) eventsByDate[ev.date] = [];
+      eventsByDate[ev.date].push(ev);
+    });
+
+    var todayStr = gmt3DateStr(0);
+    els.sessionCalendar.innerHTML =
+      renderSessionMonth(2026, 11, 'Декабрь 2026', eventsByDate, todayStr) +
+      renderSessionMonth(2027, 0, 'Январь 2027', eventsByDate, todayStr);
+
+    if (!events.length) {
+      els.sessionList.innerHTML = '<div class="hw-notes-empty">Для этой группы события сессии не найдены.</div>';
+      return;
+    }
+
+    var todayDate = parseLocalDate(todayStr);
+
+    els.sessionList.innerHTML = events.map(function (ev) {
+      var bell = getBellForPair(ev.pair);
+      var timeStr = bell ? (bell.start + ' — ' + bell.end) : (toRoman(ev.pair) + ' пара');
+      var evDate = parseLocalDate(ev.date);
+      var diffDays = Math.round((evDate - todayDate) / 86400000);
+      var isPast = diffDays < 0;
+      var isHighlighted = (selectedSessionDate === ev.date);
+
+      var countdownText = diffDays === 0 ? 'СЕГОДНЯ' :
+        diffDays === 1 ? 'ЗАВТРА' :
+        diffDays > 1 ? ('Через ' + diffDays + ' дн.') :
+        'Прошло';
+
+      return '<article class="session-item' +
+        (isPast ? ' is-past' : '') +
+        (isHighlighted ? ' is-highlighted' : '') +
+        '" data-event-date="' + ev.date + '">' +
+        '<div class="session-item__top">' +
+          '<span class="session-item__date">' + escapeHtml(formatRussianDate(ev.date)) + ' · ' + escapeHtml(timeStr) + '</span>' +
+          '<div class="session-item__badges">' +
+            '<span class="session-countdown' + (diffDays >= 0 && diffDays <= 1 ? ' is-soon' : '') + '">' + escapeHtml(countdownText) + '</span>' +
+            '<span class="session-kind-badge session-kind--' + escapeHtml(ev.kind) + '">' + escapeHtml(ev.kindLabel) + '</span>' +
+          '</div>' +
+        '</div>' +
+        '<div class="session-item__subject">' + escapeHtml(ev.subject) + '</div>' +
+        '<div class="session-item__meta">' +
+          (ev.room ? '<span class="session-item__room">ауд. ' + escapeHtml(ev.room) + '</span>' : '') +
+          (ev.teacher ? '<span>' + escapeHtml(ev.teacher) + '</span>' : '') +
+        '</div>' +
+      '</article>';
+    }).join('');
   }
 
   // ── Домашние задания и заметки ──────────────────────────────────
@@ -1887,6 +2062,26 @@
         saveHomeworkNotes();
         renderHwModalNotes();
         renderHomework();
+      }
+    });
+  }
+
+  if (els.sessionChooseGroup) {
+    els.sessionChooseGroup.addEventListener('click', openSetup);
+  }
+
+  if (els.sessionCalendar) {
+    els.sessionCalendar.addEventListener('click', function (event) {
+      var dayBtn = event.target.closest('[data-session-date]');
+      if (!dayBtn) return;
+      var dateStr = dayBtn.dataset.sessionDate;
+      selectedSessionDate = (selectedSessionDate === dateStr) ? null : dateStr;
+      renderSession();
+      if (selectedSessionDate && els.sessionList) {
+        var target = els.sessionList.querySelector('[data-event-date="' + selectedSessionDate + '"]');
+        if (target && target.scrollIntoView) {
+          target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
       }
     });
   }

@@ -252,11 +252,57 @@ function mainKeyboard() {
   return {
     keyboard: [
       [{ text: '📅 Сегодня' }, { text: '📆 Завтра' }],
-      [{ text: '📝 Домашка' }, { text: '➕ Заметка' }],
-      [{ text: '🔔 Напоминания' }, { text: '👥 Сменить группу' }],
+      [{ text: '🎓 Сессия' }, { text: '📝 Домашка' }],
+      [{ text: '➕ Заметка' }, { text: '🔔 Напоминания' }],
+      [{ text: '👥 Сменить группу' }],
     ],
     resize_keyboard: true,
   };
+}
+
+function gmt3DateStr(offsetDays = 0) {
+  const d = getGmt3Now(offsetDays);
+  const pad = (n) => (n < 10 ? '0' + n : String(n));
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+}
+
+function formatRussianSessionDate(dateStr) {
+  const [y, m, day] = dateStr.split('-').map(Number);
+  const d = new Date(Date.UTC(y, m - 1, day));
+  const months = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+  const weekdays = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
+  return `${day} ${months[m - 1]} (${weekdays[d.getUTCDay()]})`;
+}
+
+function formatSessionSchedule(groupId) {
+  const groupObj = DATA.groups.find((g) => g.id === groupId);
+  const groupName = groupObj ? groupObj.name : groupId;
+  const events = (DATA.session || [])
+    .filter((ev) => ev.group === groupId)
+    .slice()
+    .sort((a, b) => (a.date !== b.date ? a.date.localeCompare(b.date) : a.pair - b.pair));
+
+  if (!events.length) {
+    return `🎓 <b>Сессия — ${groupName}</b>\n\nДля этой группы события сессии не найдены.`;
+  }
+
+  const todayStr = gmt3DateStr(0);
+  const [ty, tm, td] = todayStr.split('-').map(Number);
+  const todayUtc = Date.UTC(ty, tm - 1, td);
+
+  const lines = [`🎓 <b>Расписание сессии — ${groupName}</b>\n`];
+  for (const ev of events) {
+    const [ey, em, ed] = ev.date.split('-').map(Number);
+    const diffDays = Math.round((Date.UTC(ey, em - 1, ed) - todayUtc) / 86400000);
+    const bell = getBellForPair(ev.pair);
+    const time = bell ? `${bell.start}–${bell.end}` : `${ev.pair} пара`;
+    const badge = diffDays === 0 ? '🔥 СЕГОДНЯ' : diffDays === 1 ? '⚡ ЗАВТРА' : diffDays > 1 ? `через ${diffDays} дн.` : 'прошло';
+    const room = ev.room ? ` · ауд. <code>${ev.room}</code>` : '';
+    const teacher = ev.teacher ? `\n   👤 ${ev.teacher}` : '';
+    lines.push(`<b>${formatRussianSessionDate(ev.date)}</b> (${time}) · <i>${badge}</i>\n   [${ev.kindLabel}] <b>${ev.subject}</b>${room}${teacher}\n`);
+  }
+
+  return lines.join('\n');
 }
 
 function buildHomeworkOverviewPayload(user) {
@@ -353,7 +399,7 @@ async function handleMessage(msg) {
   const user = getOrCreateUser(msg.from);
 
   // Ожидание текста заметки после выбора предмета
-  if (awaitingNoteSubject[user.telegramId] && !text.startsWith('/') && !['📅 Сегодня', '📆 Завтра', '📝 Домашка', '➕ Заметка', '🔔 Напоминания', '👥 Сменить группу'].includes(text)) {
+  if (awaitingNoteSubject[user.telegramId] && !text.startsWith('/') && !['📅 Сегодня', '📆 Завтра', '🎓 Сессия', '📝 Домашка', '➕ Заметка', '🔔 Напоминания', '👥 Сменить группу'].includes(text)) {
     const subj = awaitingNoteSubject[user.telegramId];
     delete awaitingNoteSubject[user.telegramId];
     if (!Array.isArray(user.notes[subj])) user.notes[subj] = [];
@@ -430,6 +476,16 @@ async function handleMessage(msg) {
     await tgCall('sendMessage', {
       chat_id: chatId,
       text: formatDaySchedule(user.group, 1),
+      parse_mode: 'HTML',
+      reply_markup: mainKeyboard(),
+    });
+    return;
+  }
+
+  if (text === '🎓 Сессия' || text === '/session') {
+    await tgCall('sendMessage', {
+      chat_id: chatId,
+      text: formatSessionSchedule(user.group),
       parse_mode: 'HTML',
       reply_markup: mainKeyboard(),
     });
@@ -595,10 +651,57 @@ async function pollTelegram() {
   }
 }
 
-// ── Фоновый планировщик напоминаний за 5 минут ────────────────────
+// ── Фоновый планировщик напоминаний ───────────────────────────────
+const lastSessionNotified = {}; // { [telegramId]: '2026-12-22' }
+
+function checkSessionDayBeforeReminders(now) {
+  const hour = now.getUTCHours();
+  const min = now.getUTCMinutes();
+  // Отправляем в 10:00 по местному времени (GMT+3), окно 10:00–10:15
+  if (hour !== 10 || min >= 15) return;
+
+  const tomorrowStr = gmt3DateStr(1);
+  if (!DATA.session || !DATA.session.length) return;
+
+  for (const userId of Object.keys(db.users)) {
+    const user = db.users[userId];
+    if (!user.reminders || !user.group) continue;
+    if (lastSessionNotified[userId] === tomorrowStr) continue;
+
+    const tomorrowEvents = DATA.session.filter(
+      (ev) => ev.group === user.group && ev.date === tomorrowStr
+    ).sort((a, b) => a.pair - b.pair);
+
+    if (!tomorrowEvents.length) continue;
+
+    lastSessionNotified[userId] = tomorrowStr;
+
+    const lines = [`🎓 <b>Напоминание о сессии — ЗАВТРА (${formatRussianSessionDate(tomorrowStr)})!</b>\n`];
+    for (const ev of tomorrowEvents) {
+      const bell = getBellForPair(ev.pair);
+      const time = bell ? `${bell.start}–${bell.end}` : `${ev.pair} пара`;
+      const room = ev.room ? ` · ауд. <code>${ev.room}</code>` : '';
+      const teacher = ev.teacher ? `\n   👤 ${ev.teacher}` : '';
+      lines.push(`⏰ <b>${time}</b> — [${ev.kindLabel}] <b>${ev.subject}</b>${room}${teacher}\n`);
+    }
+    lines.push('Удачи на подготовке! Не забудь зачётку и ручку ✍️');
+
+    tgCall('sendMessage', {
+      chat_id: user.telegramId,
+      text: lines.join('\n'),
+      parse_mode: 'HTML',
+    });
+  }
+}
+
 function checkAndSendReminders() {
   if (!BOT_TOKEN) return;
   const now = getGmt3Now(0);
+
+  // 1. Напоминание за день в 10:00 утра перед экзаменом/зачётом (работает и в выходные!)
+  checkSessionDayBeforeReminders(now);
+
+  // 2. Напоминание за 5 минут до обычной пары
   const dayId = dayIdFromDate(now);
   if (!dayId) return;
 
